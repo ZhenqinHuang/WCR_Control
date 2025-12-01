@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>舵机调试工具</title>
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+      integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
+      crossorigin="anonymous"
+    />
+    <style>
+      body {
+        background: #f6f7fb;
+        min-height: 100vh;
+      }
+      .card {
+        border: none;
+        border-radius: 18px;
+      }
+      .servo-card {
+        border: 1px solid #e2e8f0;
+        background: #fff;
+        border-radius: 16px;
+      }
+      #channelsContainer {
+        overflow-y: auto;
+        max-height: 60vh;
+      }
+      .servo-slider::-webkit-slider-thumb {
+        background-color: #0d6efd;
+      }
+      .servo-slider::-moz-range-thumb {
+        background-color: #0d6efd;
+      }
+    </style>
+  </head>
+  <body class="bg-light">
+    <div class="container py-4">
+      <div class="d-flex justify-content-between align-items-end flex-wrap gap-3 mb-4">
+        <div>
+          <a href="/" class="text-decoration-none small text-secondary">&larr; 返回主页</a>
+          <h1 class="h3 mt-2 mb-1">舵机调试工具</h1>
+          <p class="text-muted mb-0">ID 编程器与舵机控制台集合页</p>
+        </div>
+      </div>
+      <div class="row g-4">
+        <div class="col-lg-4">
+          <div class="card shadow-sm h-100">
+            <div class="card-body">
+              <h2 class="h5 mb-3">ID 编程器</h2>
+              <form id="idForm" class="vstack gap-3">
+                <div>
+                  <label for="oldId" class="form-label">当前 ID</label>
+                  <input
+                    id="oldId"
+                    type="number"
+                    class="form-control"
+                    min="0"
+                    max="254"
+                    value="254"
+                    required
+                  />
+                  <div class="form-text text-muted">254 为广播 ID，可一次性覆盖未配置的舵机。</div>
+                </div>
+                <div>
+                  <label for="newId" class="form-label">新 ID</label>
+                  <input
+                    id="newId"
+                    type="number"
+                    class="form-control"
+                    min="0"
+                    max="253"
+                    placeholder="1-253"
+                    required
+                  />
+                </div>
+                <button id="changeIdBtn" class="btn btn-primary w-100" type="submit">
+                  修改并验证
+                </button>
+              </form>
+              <div id="idMessage" class="mt-3 small text-muted">请输入新的 ID 后提交。</div>
+            </div>
+          </div>
+        </div>
+        <div class="col-lg-8">
+          <div class="card shadow-sm h-100">
+            <div class="card-body d-flex flex-column">
+              <div class="d-flex flex-wrap align-items-end gap-3">
+                <div class="flex-grow-1">
+                  <label for="channelInput" class="form-label">舵机 ID</label>
+                  <input
+                    id="channelInput"
+                    type="number"
+                    class="form-control"
+                    min="0"
+                    max="253"
+                    placeholder="例如：1"
+                  />
+                </div>
+                <button id="addChannelBtn" class="btn btn-success px-4" type="button">
+                  添加通道
+                </button>
+              </div>
+              <div id="servoStatus" class="small mt-3 text-muted">等待添加通道。</div>
+              <div id="channelsContainer" class="mt-3 d-flex flex-column gap-3 flex-grow-1"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      (() => {
+        const postJson = async (url, payload) => {
+          const response = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          let data = {};
+          try {
+            data = await response.json();
+          } catch (err) {
+            data = {};
+          }
+          if (!response.ok || data.success === false) {
+            throw new Error(data.message || `请求失败 (${response.status})`);
+          }
+          return data;
+        };
+
+        const idForm = document.getElementById("idForm");
+        const oldIdInput = document.getElementById("oldId");
+        const newIdInput = document.getElementById("newId");
+        const idMessage = document.getElementById("idMessage");
+        const changeIdBtn = document.getElementById("changeIdBtn");
+
+        const showIdMessage = (text, mode) => {
+          const color =
+            mode === "success" ? "text-success" : mode === "error" ? "text-danger" : "text-muted";
+          idMessage.textContent = text;
+          idMessage.className = `mt-3 small ${color}`;
+        };
+
+        idForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const oldId = Number(oldIdInput.value);
+          const newId = Number(newIdInput.value);
+          if (!Number.isInteger(oldId) || !Number.isInteger(newId)) {
+            showIdMessage("ID 需要为整数", "error");
+            return;
+          }
+          showIdMessage("正在写入，请稍候...", null);
+          changeIdBtn.disabled = true;
+          try {
+            const data = await postJson("/api/set_id", { old_id: oldId, new_id: newId });
+            showIdMessage(data.message || "修改成功", "success");
+          } catch (err) {
+            showIdMessage(err.message || "操作失败", "error");
+          } finally {
+            changeIdBtn.disabled = false;
+          }
+        });
+
+        const channelInput = document.getElementById("channelInput");
+        const addChannelBtn = document.getElementById("addChannelBtn");
+        const channelsContainer = document.getElementById("channelsContainer");
+        const servoStatus = document.getElementById("servoStatus");
+        const existingIds = new Set();
+        const channelTimers = new Map();
+        const DEFAULT_SERVOS = [
+          { id: 1, min: 0, max: 700, initial: 300 },
+          { id: 2, min: 200, max: 400, initial: 350 },
+          { id: 3, min: 400, max: 1000, initial: 968 },
+          { id: 4, min: 0, max: 1000, initial: 0 },
+          { id: 5, min: 0, max: 1000, initial: 200 },
+          { id: 6, min: 0, max: 1000, initial: 1000 },
+          { id: 100, min: 1, max: 10000, initial: 10000 },
+        ];
+
+        const showServoMessage = (text, isError = false) => {
+          servoStatus.textContent = text;
+          servoStatus.className = `small mt-3 ${isError ? "text-danger" : "text-muted"}`;
+        };
+
+        const queueMove = (id, pos) => {
+          const key = String(id);
+          if (channelTimers.has(key)) {
+            clearTimeout(channelTimers.get(key));
+          }
+          channelTimers.set(
+            key,
+            setTimeout(async () => {
+              channelTimers.delete(key);
+              try {
+                await postJson("/api/move", { id, pos, time: 0.1 });
+                showServoMessage(`ID ${id} 目标位置 ${pos}`, false);
+              } catch (err) {
+                showServoMessage(err.message || "发送失败", true);
+              }
+            }, 120),
+          );
+        };
+
+        const normalizeServoConfig = (config = {}) => {
+          const min = Number.isFinite(config.min) ? config.min : 0;
+          const max = Number.isFinite(config.max) ? config.max : 1000;
+          const safeMin = Math.min(min, max);
+          const safeMax = Math.max(min, max);
+          const initialRaw = Number(config.initial);
+          const initial = Number.isFinite(initialRaw)
+            ? Math.min(safeMax, Math.max(safeMin, initialRaw))
+            : Math.round((safeMin + safeMax) / 2);
+          return { id: Number(config.id), min: safeMin, max: safeMax, initial };
+        };
+
+        const createServoCard = (config) => {
+          const { id, min, max, initial } = config;
+          const card = document.createElement("div");
+          card.className = "servo-card p-3";
+          card.dataset.servoId = id;
+
+          const header = document.createElement("div");
+          header.className = "d-flex justify-content-between align-items-center mb-2";
+          header.innerHTML = `<strong class="text-dark">通道 #${id}</strong><span class="badge bg-secondary">${min}-${max}</span>`;
+          card.appendChild(header);
+
+          const slider = document.createElement("input");
+          slider.type = "range";
+          slider.min = String(min);
+          slider.max = String(max);
+          slider.step = "1";
+          slider.value = String(initial);
+          slider.className = "form-range servo-slider";
+          card.appendChild(slider);
+
+          const valueRow = document.createElement("div");
+          valueRow.className = "d-flex justify-content-between align-items-center small text-muted";
+          const label = document.createElement("span");
+          label.textContent = "当前值";
+          const value = document.createElement("strong");
+          value.className = "text-dark";
+          value.textContent = slider.value;
+          valueRow.append(label, value);
+          card.appendChild(valueRow);
+
+          slider.addEventListener("input", () => {
+            value.textContent = slider.value;
+            queueMove(id, Number(slider.value));
+          });
+
+          return card;
+        };
+
+        const addServoChannel = (config, options = {}) => {
+          const normalized = normalizeServoConfig(config);
+          const { id, initial } = normalized;
+          if (!Number.isInteger(id)) {
+            if (!options.silent) {
+              showServoMessage("舵机 ID 需要为整数", true);
+            }
+            return null;
+          }
+          if (existingIds.has(id)) {
+            if (!options.silent) {
+              showServoMessage(`通道 ${id} 已存在`, true);
+            }
+            return null;
+          }
+          const card = createServoCard(normalized);
+          channelsContainer.appendChild(card);
+          existingIds.add(id);
+          if (options.sendInitial) {
+            queueMove(id, initial);
+          }
+          if (!options.silent) {
+            showServoMessage(`已添加通道 ${id}，拖动滑块即可发送动作。`, false);
+          }
+          return normalized;
+        };
+
+        addChannelBtn.addEventListener("click", () => {
+          const raw = channelInput.value.trim();
+          if (!raw.length) {
+            showServoMessage("请输入舵机 ID", true);
+            return;
+          }
+          const id = Number(raw);
+          if (!Number.isInteger(id)) {
+            showServoMessage("舵机 ID 需要为整数", true);
+            return;
+          }
+          if (id < 0 || id > 253) {
+            showServoMessage("舵机 ID 范围为 0-253", true);
+            return;
+          }
+          const added = addServoChannel({ id });
+          if (added) {
+            channelInput.value = "";
+          }
+        });
+
+        DEFAULT_SERVOS.forEach((config) => addServoChannel(config, { sendInitial: true, silent: true }));
+        if (DEFAULT_SERVOS.length) {
+          showServoMessage("已加载通道 1-6 以及测试舵机 ID 100，并发送初始位置。", false);
+        }
+
+      })();
+    </script>
+  </body>
+</html>
